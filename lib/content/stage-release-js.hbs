@@ -1,0 +1,271 @@
+const { execFileSync } = require('node:child_process')
+const { createHash, randomUUID } = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const registry = 'https://registry.npmjs.org/'
+const directory = path.join(process.env.RUNNER_TEMP, 'stage-release')
+const recordFile = path.join(directory, 'record.json')
+const mode = process.argv[2]
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const credentialKey = /auth|password|username|certfile|keyfile/i
+
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+const getIntegrity = data => 'sha512-' + createHash('sha512').update(data).digest('base64')
+const save = record => fs.writeFileSync(recordFile, JSON.stringify(record, null, 2) + '\n')
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const output = (name, value) => {
+  if (process.env.GITHUB_OUTPUT) {
+    const delimiter = randomUUID()
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}<<${delimiter}\n${value}\n${delimiter}\n`)
+  }
+}
+
+const npmCommand = () => {
+  const command = JSON.parse(process.env.PUBLISH_COMMAND || '["npm"]')
+  if (!Array.isArray(command) || !command.length ||
+      command.some(arg => typeof arg !== 'string' || !arg)) {
+    throw new Error('PUBLISH_COMMAND must be an executable and arguments')
+  }
+  const [executable, ...prefix] = command
+  return (...args) => execFileSync(executable, [...prefix, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    maxBuffer: 16 * 1024 * 1024,
+  })
+}
+
+const assertNoCredentials = pkg => {
+  for (const [key, value] of Object.entries(process.env)) {
+    const token = /^(NPM_TOKEN|NODE_AUTH_TOKEN|PUBLISH_TOKEN)$/i.test(key)
+    const configCredential = /^npm_config_/i.test(key) && credentialKey.test(key)
+    if (value && (token || configCredential)) {
+      throw new Error(`Remove fallback credentials from ${key} before staging with OIDC`)
+    }
+  }
+  const configFile = path.join(process.cwd(), '.npmrc')
+  if (fs.existsSync(configFile)) {
+    const config = fs.readFileSync(configFile, 'utf8')
+    if (/^[^#;\n]*(?:_auth|username|password|certfile|keyfile)\s*=/im.test(config)) {
+      throw new Error('Remove fallback credentials from the project .npmrc')
+    }
+  }
+  if (Object.keys(pkg.publishConfig || {}).some(key => credentialKey.test(key))) {
+    throw new Error(`Remove publishConfig credentials from ${pkg.name}`)
+  }
+  if (pkg.publishConfig?.registry && new URL(pkg.publishConfig.registry).href !== registry) {
+    throw new Error(`Unexpected publish registry for ${pkg.name}`)
+  }
+}
+
+const validate = (releases, sha) => {
+  if (!Array.isArray(releases) || !releases.length) {
+    throw new Error('RELEASES must be a nonempty release array')
+  }
+  const names = new Set()
+  const root = fs.realpathSync(process.cwd())
+  for (const release of releases) {
+    if (!release || typeof release.path !== 'string' || release.sha !== sha ||
+        typeof release.pkgName !== 'string' || typeof release.version !== 'string' ||
+        typeof release.publishTag !== 'string' ||
+        !/^[a-z][a-z0-9._-]*$/i.test(release.publishTag) ||
+        typeof release.tagName !== 'string' || !release.tagName ||
+        !Number.isSafeInteger(release.prNumber) || release.prNumber < 1 ||
+        release.prNumber !== releases[0].prNumber) {
+      throw new Error(
+        'Each release needs a package, version, path, source SHA, npm tag, Git tag, and PR'
+      )
+    }
+    if (names.has(release.pkgName)) {
+      throw new Error(`Duplicate release for ${release.pkgName}`)
+    }
+    names.add(release.pkgName)
+    const packagePath = fs.realpathSync(path.resolve(root, release.path))
+    if (packagePath !== root && !packagePath.startsWith(root + path.sep)) {
+      throw new Error(`Release path is outside the checkout: ${release.path}`)
+    }
+    const pkg = read(path.join(packagePath, 'package.json'))
+    if (pkg.private || pkg.name !== release.pkgName || pkg.version !== release.version) {
+      throw new Error(
+        `Release does not match a public manifest: ${release.pkgName}@${release.version}`
+      )
+    }
+    assertNoCredentials(pkg)
+  }
+}
+
+const stage = () => {
+  if (!process.env.GITHUB_ACTIONS || !process.env.ACTIONS_ID_TOKEN_REQUEST_URL ||
+      !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error('Staging requires GitHub Actions with id-token: write')
+  }
+  if (process.env.GITHUB_RUN_ATTEMPT !== '1') {
+    throw new Error('Do not rerun staging blindly. Reconcile the saved stages before retrying.')
+  }
+  fs.mkdirSync(directory, { recursive: true })
+  const releases = JSON.parse(process.env.RELEASES)
+  if (!Array.isArray(releases) || !releases.length) {
+    throw new Error('RELEASES must be a nonempty release array')
+  }
+  const sha = git('rev-parse', 'HEAD')
+  const record = {
+    repository: process.env.GITHUB_REPOSITORY,
+    branch: process.env.GITHUB_REF_NAME,
+    runId: process.env.GITHUB_RUN_ID,
+    attempt: process.env.GITHUB_RUN_ATTEMPT,
+    sha,
+    registry,
+    verified: false,
+    releases: releases.map(release => ({ ...release, state: 'planned' })),
+  }
+  save(record)
+  validate(releases, sha)
+
+  const emptyConfig = path.join(directory, 'npmrc')
+  fs.writeFileSync(emptyConfig, '')
+  process.env.NPM_CONFIG_USERCONFIG = emptyConfig
+  process.env.NPM_CONFIG_GLOBALCONFIG = path.join(directory, 'global-npmrc')
+  fs.writeFileSync(process.env.NPM_CONFIG_GLOBALCONFIG, '')
+  const npm = npmCommand()
+  for (const release of record.releases) {
+    try {
+      const packDirectory = fs.mkdtempSync(path.join(directory, 'pack-'))
+      const packed = JSON.parse(npm(
+        'pack', `./${release.path}`, '--workspaces=false', '--ignore-scripts', '--json',
+        `--pack-destination=${packDirectory}`, `--registry=${registry}`
+      ))
+      const pkg = Array.isArray(packed) ? packed[0] : packed[release.pkgName]
+      if (!pkg || pkg.name !== release.pkgName || pkg.version !== release.version ||
+          typeof pkg.filename !== 'string' || path.basename(pkg.filename) !== pkg.filename) {
+        throw new Error(`Invalid pack result for ${release.pkgName}`)
+      }
+      const tarball = path.join(packDirectory, pkg.filename)
+      release.integrity = getIntegrity(fs.readFileSync(tarball))
+      release.state = 'uploading'
+      save(record)
+      const result = JSON.parse(npm(
+        'stage', 'publish', tarball, '--workspaces=false', '--ignore-scripts', '--provenance',
+        '--access=public', '--json', `--tag=${release.publishTag}`, `--registry=${registry}`
+      ))
+      const staged = result[release.pkgName]
+      if (!staged || staged.name !== release.pkgName || staged.version !== release.version ||
+          !uuid.test(staged.stageId) || staged.integrity !== release.integrity) {
+        throw new Error(
+          `Invalid staging result for ${release.pkgName}; reconcile it before retrying`
+        )
+      }
+      release.stageId = staged.stageId
+      release.state = 'staged'
+      save(record)
+    } catch (error) {
+      release.state = release.state === 'uploading' ? 'unknown' : 'failed'
+      release.error = error.message
+      save(record)
+      throw error
+    }
+  }
+}
+
+const verify = async () => {
+  const record = read(recordFile)
+  if (record.repository !== process.env.GITHUB_REPOSITORY ||
+      record.branch !== process.env.GITHUB_REF_NAME ||
+      record.runId !== process.env.STAGING_RUN_ID ||
+      record.attempt !== process.env.STAGING_ATTEMPT ||
+      !Array.isArray(record.releases) || !record.releases.length || record.registry !== registry) {
+    throw new Error('Invalid staging record for this repository')
+  }
+  const npm = npmCommand()
+  for (const release of record.releases) {
+    if (!uuid.test(release.stageId) || !release.integrity ||
+        !['staged', 'published'].includes(release.state)) {
+      throw new Error(
+        `Reconcile incomplete stage for ${release.pkgName} before verifying publication`
+      )
+    }
+    const manifest = JSON.parse(npm(
+      'view', `${release.pkgName}@${release.version}`, '--json', `--registry=${registry}`
+    ))
+    const tags = JSON.parse(npm(
+      'view', release.pkgName, 'dist-tags', '--json', `--registry=${registry}`
+    ))
+    if (manifest.name !== release.pkgName || manifest.version !== release.version ||
+        manifest.dist?.integrity !== release.integrity ||
+        tags[release.publishTag] !== release.version) {
+      throw new Error(`Published package or tag does not match the stage: ${release.pkgName}`)
+    }
+    if (new URL(manifest.dist.tarball).origin !== new URL(registry).origin) {
+      throw new Error(`Unexpected public tarball host for ${release.pkgName}`)
+    }
+    const response = await fetch(manifest.dist.tarball, { redirect: 'error' })
+    if (!response.ok) {
+      throw new Error(`Could not download ${release.pkgName}: HTTP ${response.status}`)
+    }
+    const integrity = getIntegrity(Buffer.from(await response.arrayBuffer()))
+    if (integrity !== release.integrity) {
+      throw new Error(`Public tarball differs from the staged package: ${release.pkgName}`)
+    }
+    release.state = 'published'
+    save(record)
+  }
+  output('npm-version', record.releases.find(release => release.pkgName === 'npm')?.version || '')
+  output('sha', record.sha)
+  const prNumber = record.releases[0].prNumber
+  if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+    throw new Error('Staging record is missing the release PR number')
+  }
+  record.verified = true
+  save(record)
+  output('pr-number', String(prNumber))
+}
+
+const report = () => {
+  const record = read(recordFile)
+  const runUrl = `https://github.com/${record.repository}/actions/runs/${record.runId}`
+  const artifact = `stage-release-${record.runId}-${record.attempt}`
+  const summary = [
+    '### Staged packages',
+    '',
+    `Release record: ${runUrl} (artifact \`${artifact}\`)`,
+    '',
+    '| Package | Version | Tag | Stage ID | State |',
+    '| --- | --- | --- | --- | --- |',
+    ...record.releases.map(release => [
+      '',
+      release.pkgName,
+      release.version,
+      release.publishTag,
+      release.stageId || '-',
+      release.state,
+      '',
+    ].join(' | ').trim()),
+    '',
+    'Inspect with `npm stage view <stage-id> --json` and `npm stage download <stage-id>`.',
+    'Approve dependencies before dependents, then the root, ' +
+      'with `npm stage approve <stage-id>` and npm 2FA.',
+    'Do not approve unknown or incomplete stages. Reconcile them before retrying.',
+    '',
+    `After approval, run \`release-published.yml\` with \`run-id=${record.runId}\` ` +
+      `and \`attempt=${record.attempt}\`.`,
+    'That workflow verifies npm publication before creating GitHub releases and tags.',
+  ].join('\n')
+  process.stdout.write(summary + '\n')
+  output('summary', summary)
+}
+
+const main = async () => {
+  if (mode === 'stage') {
+    stage()
+  } else if (mode === 'verify') {
+    await verify()
+  } else if (mode === 'report') {
+    report()
+  } else {
+    throw new Error('Expected stage, verify, or report')
+  }
+}
+
+main().catch(error => {
+  process.stderr.write(`${error.stack || error.message}\n`)
+  process.exitCode = 1
+})

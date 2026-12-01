@@ -41,6 +41,20 @@ Configure the use of `@npmcli/template-oss` in your `package.json` using the
 }
 ```
 
+#### Staged publishing
+
+Set `publish: true` and `publishMode: 'stage'` to stage released packages after the release PR merges. Existing consumers default to direct publishing. Configure stage-only OIDC trust for every public package, including each released workspace.
+
+The staging workflow does not use `PUBLISH_TOKEN`. It uploads a release record with package versions, tags, tarball integrity, and stage IDs. A maintainer inspects and approves the stages with npm 2FA, then runs `release-published.yml` with the staging run ID and attempt to verify public packages. Never rerun a staging upload without reconciling its recorded results.
+
+`publishCommand` selects the publishing executable as an argument array (default: `['npm']`). It must support `npm stage publish`. Packing and staging run with lifecycle scripts disabled. Required builds must be explicit steps in the repository's workflow templates; the shared publisher does not accept a preparation command.
+
+Staging mode plans releases without creating GitHub releases or tags. It keeps the release PR pending and adds `autorelease: staging` to prevent another upload on subsequent pushes. After a maintainer approves all stages, `release-published.yml` verifies public npm versions, tags, and tarballs before release-please creates the GitHub releases and tags at the recorded commit. Do not remove the staging label to retry an incomplete release without first reconciling its uploads.
+
+Run release validation in `ci-release.yml`, before merging. The aggregate `Release` check reports failure when release CI fails, is cancelled, or does not complete successfully. To block merging, a repository administrator must make `Release` a required GitHub status check. Generating workflows does not change live branch protection.
+
+`releaseProcessFile` selects a repository-local Markdown checklist, using numbered steps after its last heading. Without this file, staging uses the built-in staged checklist instead of a wiki that might still instruct maintainers to publish directly. Direct publishing retains the existing wiki behavior.
+
 #### Workspaces
 
 Individual workspaces can also supply their own config, if they are included by

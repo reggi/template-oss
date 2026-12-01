@@ -1,5 +1,5 @@
 name: {{ jobName }}
-if: github.repository_owner == 'npm' {{~#if jobIf}} && {{{ jobIf }}}{{/if}}
+if: github.repository_owner == 'reggi' {{~#if jobIf}} && {{{ jobIf }}}{{/if}}
 runs-on: ubuntu-latest
 defaults:
   run:

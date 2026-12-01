@@ -16,6 +16,8 @@ ReleaseManager.run({
       defaultTag: { type: 'string' },
       lockfile: { type: 'boolean' },
       publish: { type: 'boolean' },
+      publishMode: { type: 'string', default: 'direct' },
+      releaseProcessFile: { type: 'string' },
     },
   }).values,
 })
