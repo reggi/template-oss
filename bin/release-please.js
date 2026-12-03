@@ -12,6 +12,8 @@ ReleasePlease.run({
       branch: { type: 'string' },
       backport: { type: 'string' },
       defaultTag: { type: 'string' },
+      publishMode: { type: 'string' },
+      releaseFile: { type: 'string' },
     },
   }).values,
   // This is mostly for testing and debugging. Use environs with the format

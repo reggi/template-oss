@@ -1,3 +1,6 @@
+{{#if stagePublish}}
+{{> jobStageReleaseYml }}
+{{else}}
 name: {{#if publish}}Publish{{else}}Check Publish{{/if}}
 runs-on: ubuntu-latest
 defaults:
@@ -45,3 +48,4 @@ steps:
       done
 
       exit $EXIT_CODE
+{{/if}}

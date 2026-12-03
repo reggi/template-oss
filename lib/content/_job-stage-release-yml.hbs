@@ -1,0 +1,29 @@
+name: Stage Release
+runs-on: ubuntu-latest
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: stage-$\{{ github.repository }}-$\{{ fromJSON(inputs.releases)[0].sha }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+steps:
+  {{> stepsSetupYml jobCheckout=(obj ref="${{ fromJSON(inputs.releases)[0].sha }}") }}
+  {{> stepsStagePrepareYml }}
+  - name: Stage released packages with OIDC
+    env:
+      RELEASES: $\{{ steps.release-tags.outputs.releases || inputs.releases }}
+      PUBLISH_COMMAND: '{{{ json publishCommand }}}'
+    run: node .github/scripts/stage-release.{{ cjsExt }} stage
+  - name: Save staging record
+    if: always()
+    uses: actions/upload-artifact@v7
+    with:
+      name: stage-release-$\{{ github.run_id }}-$\{{ github.run_attempt }}
+      path: $\{{ runner.temp }}/stage-release/record.json
+      if-no-files-found: error
+  - name: Write staging summary
+    if: always()
+    run: node .github/scripts/stage-release.{{ cjsExt }} report >> "$GITHUB_STEP_SUMMARY"
