@@ -37,6 +37,15 @@ const npmCommand = deadline => {
   })
 }
 
+const npmView = (npm, ...args) => {
+  const results = JSON.parse(npm('view', ...args, '--json', `--registry=${registry}`))
+  const result = Array.isArray(results) && results.length === 1 ? results[0] : results
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new Error(`Expected exactly one npm view result for ${args[0]}`)
+  }
+  return result
+}
+
 const assertNoCredentials = pkg => {
   for (const [key, value] of Object.entries(process.env)) {
     const token = /^(NPM_TOKEN|NODE_AUTH_TOKEN|PUBLISH_TOKEN)$/i.test(key)
@@ -204,9 +213,7 @@ const verify = async () => {
       let manifest
       let pending = false
       try {
-        manifest = JSON.parse(npm(
-          'view', `${release.pkgName}@${release.version}`, '--json', `--registry=${registry}`
-        ))
+        manifest = npmView(npm, `${release.pkgName}@${release.version}`)
       } catch (error) {
         if (Date.now() >= deadline) {
           throw timeout()
@@ -221,9 +228,7 @@ const verify = async () => {
             manifest.dist?.integrity !== release.integrity) {
           throw new Error(`Published package does not match the stage: ${release.pkgName}`)
         }
-        const tags = JSON.parse(npm(
-          'view', release.pkgName, 'dist-tags', '--json', `--registry=${registry}`
-        ))
+        const tags = npmView(npm, release.pkgName, 'dist-tags')
         if (tags[release.publishTag] === release.version) {
           if (new URL(manifest.dist.tarball).origin !== new URL(registry).origin) {
             throw new Error(`Unexpected public tarball host for ${release.pkgName}`)

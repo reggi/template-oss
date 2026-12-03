@@ -150,6 +150,57 @@ t.test('verification waits for the version, tag, and tarball to become public', 
   t.equal(s.record().releases[0].state, 'published')
 })
 
+t.test('verification accepts single-result arrays for package manifests and dist-tags', async t => {
+  const s = setup({
+    npm: (args, view) => [view(args)],
+  })
+  await s.verify()
+  t.same(s.waits, [])
+  t.equal(s.record().verified, true)
+  t.equal(s.record().releases[0].state, 'published')
+})
+
+t.test('verification rejects empty or ambiguous npm view arrays without retrying', async t => {
+  for (const field of ['manifest', 'dist-tags']) {
+    for (const count of [0, 2]) {
+      await t.test(`${field}: ${count} results`, async t => {
+        const s = setup({
+          npm: (args, view) => {
+            const value = view(args)
+            return args.includes('dist-tags') === (field === 'dist-tags') ? Array(count).fill(value) : value
+          },
+        })
+        await t.rejects(s.verify(), /Expected exactly one npm view result/)
+        t.same(s.waits, [])
+        t.equal(s.record().verified, false)
+      })
+    }
+  }
+})
+
+t.test('array-wrapped manifests must still match the staged identity and integrity', async t => {
+  for (const field of ['name', 'version', 'integrity']) {
+    await t.test(field, async t => {
+      const s = setup({
+        npm: (args, view) => {
+          const value = view(args)
+          if (value.dist) {
+            if (field === 'integrity') {
+              value.dist.integrity = 'wrong'
+            } else {
+              value[field] = 'wrong'
+            }
+          }
+          return [value]
+        },
+      })
+      await t.rejects(s.verify(), /Published package does not match the stage/)
+      t.same(s.waits, [])
+      t.equal(s.record().verified, false)
+    })
+  }
+})
+
 t.test('the publication timeout is shared by all packages and leaves the record unverified', async t => {
   let lookups = 0
   const s = setup({
