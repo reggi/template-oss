@@ -176,14 +176,12 @@ jobs:
 
             return [
               '## Release Workflow\n',
-              {{#if stagePublish}}
-              ...releases.map(r => `- \`${r.pkgName}@${r.version}\` (GitHub release pending npm publication)`),
-              {{else}}
+              {{#unless stagePublish}}
               ...releases.map(r => `- \`${r.pkgName}@${r.version}\` ${r.url}`),
-              {{/if}}
+              {{/unless}}
               `- Workflow run: :arrows_counterclockwise: ${runUrl}`,
               {{#if stagePublish}}
-              '- Publication: awaiting OIDC staging and maintainer approval',
+              '- Publication: staging in progress',
               {{/if}}
             ].join('\n')
       - name: Create Release PR Comment
@@ -223,6 +221,15 @@ jobs:
       - name: Read staging summary
         id: staging
         run: node .github/scripts/stage-release.{{ cjsExt }} report
+      - name: Mark release PR staged
+        if: needs.release-integration.result == 'success' && steps.staging.outputs.state == 'staged'
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: $\{{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
+        with:
+          script: |
+            const setReleaseState = require('./.github/scripts/release-state.{{ cjsExt }}')
+            await setReleaseState(github, context.repo, Number(process.env.PR_NUMBER), 'staged')
       {{/if}}
       - name: Get Post Release Conclusion
         id: conclusion
@@ -251,6 +258,7 @@ jobs:
           BODY: $\{{ steps.found-comment.outputs.comment-body }}
           {{#if stagePublish}}
           STAGING_SUMMARY: $\{{ steps.staging.outputs.summary }}
+          STAGING_STATE: $\{{ steps.staging.outputs.state }}
           {{/if}}
         with:
           result-encoding: string
@@ -258,6 +266,10 @@ jobs:
             const { RESULT, BODY } = process.env
             const body = [BODY.replace(/(Workflow run: :)[a-z_]+(:)/, `$1${RESULT}$2`)]
             {{#if stagePublish}}
+            const publication = process.env.STAGING_STATE === 'staged'
+              ? 'staged; awaiting maintainer approval'
+              : 'staging incomplete; reconcile before approval or retry'
+            body[0] = body[0].replace(/^- Publication: .*$/m, `- Publication: ${publication}`)
             body.push(process.env.STAGING_SUMMARY)
             {{/if}}
             if (RESULT !== 'white_check_mark') {

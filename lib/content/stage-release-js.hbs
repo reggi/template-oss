@@ -2,6 +2,7 @@ const { execFileSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
 
 const registry = 'https://registry.npmjs.org/'
 const directory = path.join(process.env.RUNNER_TEMP, 'stage-release')
@@ -21,7 +22,7 @@ const output = (name, value) => {
   }
 }
 
-const npmCommand = () => {
+const npmCommand = deadline => {
   const command = JSON.parse(process.env.PUBLISH_COMMAND || '["npm"]')
   if (!Array.isArray(command) || !command.length ||
       command.some(arg => typeof arg !== 'string' || !arg)) {
@@ -32,6 +33,7 @@ const npmCommand = () => {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
     maxBuffer: 16 * 1024 * 1024,
+    timeout: deadline ? Math.max(1, deadline - Date.now()) : undefined,
   })
 }
 
@@ -120,6 +122,13 @@ const stage = () => {
   }
   save(record)
   validate(releases, sha)
+  for (const release of record.releases) {
+    const pkg = read(path.resolve(release.path, 'package.json'))
+    release.dependencies = Object.keys({
+      ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies,
+    })
+  }
+  save(record)
 
   const emptyConfig = path.join(directory, 'npmrc')
   fs.writeFileSync(emptyConfig, '')
@@ -175,7 +184,12 @@ const verify = async () => {
       !Array.isArray(record.releases) || !record.releases.length || record.registry !== registry) {
     throw new Error('Invalid staging record for this repository')
   }
-  const npm = npmCommand()
+  const deadline = Date.now() + 15 * 60 * 1000
+  const npm = npmCommand(deadline)
+  const timeout = () => new Error(
+    'Timed out after 15 minutes waiting for npm publication. ' +
+      'Check npm scanning and publication status, then rerun verification without staging again.'
+  )
   for (const release of record.releases) {
     if (!uuid.test(release.stageId) || !release.integrity ||
         !['staged', 'published'].includes(release.state)) {
@@ -183,27 +197,62 @@ const verify = async () => {
         `Reconcile incomplete stage for ${release.pkgName} before verifying publication`
       )
     }
-    const manifest = JSON.parse(npm(
-      'view', `${release.pkgName}@${release.version}`, '--json', `--registry=${registry}`
-    ))
-    const tags = JSON.parse(npm(
-      'view', release.pkgName, 'dist-tags', '--json', `--registry=${registry}`
-    ))
-    if (manifest.name !== release.pkgName || manifest.version !== release.version ||
-        manifest.dist?.integrity !== release.integrity ||
-        tags[release.publishTag] !== release.version) {
-      throw new Error(`Published package or tag does not match the stage: ${release.pkgName}`)
-    }
-    if (new URL(manifest.dist.tarball).origin !== new URL(registry).origin) {
-      throw new Error(`Unexpected public tarball host for ${release.pkgName}`)
-    }
-    const response = await fetch(manifest.dist.tarball, { redirect: 'error' })
-    if (!response.ok) {
-      throw new Error(`Could not download ${release.pkgName}: HTTP ${response.status}`)
-    }
-    const integrity = getIntegrity(Buffer.from(await response.arrayBuffer()))
-    if (integrity !== release.integrity) {
-      throw new Error(`Public tarball differs from the staged package: ${release.pkgName}`)
+    while (true) {
+      if (Date.now() >= deadline) {
+        throw timeout()
+      }
+      let manifest
+      let pending = false
+      try {
+        manifest = JSON.parse(npm(
+          'view', `${release.pkgName}@${release.version}`, '--json', `--registry=${registry}`
+        ))
+      } catch (error) {
+        if (Date.now() >= deadline) {
+          throw timeout()
+        }
+        if (!error.stdout || JSON.parse(error.stdout.toString()).error?.code !== 'E404') {
+          throw error
+        }
+        pending = true
+      }
+      if (!pending) {
+        if (!manifest || manifest.name !== release.pkgName || manifest.version !== release.version ||
+            manifest.dist?.integrity !== release.integrity) {
+          throw new Error(`Published package does not match the stage: ${release.pkgName}`)
+        }
+        const tags = JSON.parse(npm(
+          'view', release.pkgName, 'dist-tags', '--json', `--registry=${registry}`
+        ))
+        if (tags[release.publishTag] === release.version) {
+          if (new URL(manifest.dist.tarball).origin !== new URL(registry).origin) {
+            throw new Error(`Unexpected public tarball host for ${release.pkgName}`)
+          }
+          const response = await fetch(manifest.dist.tarball, {
+            redirect: 'error',
+            signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          })
+          if (response.ok) {
+            const integrity = getIntegrity(Buffer.from(await response.arrayBuffer()))
+            if (integrity !== release.integrity) {
+              throw new Error(`Public tarball differs from the staged package: ${release.pkgName}`)
+            }
+            break
+          }
+          if (response.status !== 404) {
+            throw new Error(`Could not download ${release.pkgName}: HTTP ${response.status}`)
+          }
+        }
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw timeout()
+      }
+      console.log(
+        `Waiting for ${release.pkgName}@${release.version}, its tag, and tarball on npm; ` +
+          'checking again in one minute.'
+      )
+      await delay(Math.min(60 * 1000, remaining))
     }
     release.state = 'published'
     save(record)
@@ -219,11 +268,69 @@ const verify = async () => {
   output('pr-number', String(prNumber))
 }
 
+class ApprovalOrderError extends Error {}
+
+const approvalOrder = releases => {
+  if (releases.length === 1) {
+    return releases
+  }
+  if (releases.some(release => !Array.isArray(release.dependencies))) {
+    throw new ApprovalOrderError('The release record does not include dependency order metadata')
+  }
+  const packages = new Map(releases.map(release => [release.pkgName, release]))
+  const visiting = new Set()
+  const visited = new Set()
+  const ordered = []
+  const visit = release => {
+    if (visited.has(release.pkgName)) {
+      return
+    }
+    if (visiting.has(release.pkgName)) {
+      throw new ApprovalOrderError(`Cyclic release dependencies include ${release.pkgName}`)
+    }
+    visiting.add(release.pkgName)
+    for (const name of release.dependencies) {
+      if (packages.has(name)) {
+        visit(packages.get(name))
+      }
+    }
+    visiting.delete(release.pkgName)
+    visited.add(release.pkgName)
+    ordered.push(release)
+  }
+  releases.filter(release => release.path !== '.').forEach(visit)
+  releases.filter(release => release.path === '.').forEach(visit)
+  if (ordered.some((release, index) => release.path === '.' && index !== ordered.length - 1)) {
+    throw new ApprovalOrderError('A released workspace depends on the root package')
+  }
+  return ordered
+}
+
+const shellQuote = value => `'${String(value).replace(/'/g, "'\\''")}'`
+const stageCommands = (releases, command, flags = '') => {
+  if (releases.length === 1) {
+    return `npm stage ${command} ${shellQuote(releases[0].stageId)}${flags}`
+  }
+  return [
+    '(',
+    '  set -e',
+    '  for stage_id in \\',
+    releases.map(release => `    ${shellQuote(release.stageId)}`).join(' \\\n'),
+    '  do',
+    `    npm stage ${command} "$stage_id"${flags}`,
+    '  done',
+    ')',
+  ].join('\n')
+}
+
 const report = () => {
   const record = read(recordFile)
   const runUrl = `https://github.com/${record.repository}/actions/runs/${record.runId}`
   const artifact = `stage-release-${record.runId}-${record.attempt}`
-  const summary = [
+  const staged = record.releases.length > 0 && record.releases.every(release =>
+    release.state === 'staged' && uuid.test(release.stageId)
+  )
+  const lines = [
     '### Staged packages',
     '',
     `Release record: ${runUrl} (artifact \`${artifact}\`)`,
@@ -240,17 +347,58 @@ const report = () => {
       '',
     ].join(' | ').trim()),
     '',
-    'Inspect with `npm stage view <stage-id> --json` and `npm stage download <stage-id>`.',
-    'Approve dependencies before dependents, then the root, ' +
-      'with `npm stage approve <stage-id>` and npm 2FA.',
-    'Do not approve unknown or incomplete stages. Reconcile them before retrying.',
-    '',
-    `After approval, run \`release-published.yml\` with \`run-id=${record.runId}\` ` +
-      `and \`attempt=${record.attempt}\`.`,
-    'That workflow verifies npm publication before creating GitHub releases and tags.',
-  ].join('\n')
+  ]
+  if (staged) {
+    let ordered
+    let approvalWarning
+    try {
+      ordered = approvalOrder(record.releases)
+    } catch (error) {
+      if (!(error instanceof ApprovalOrderError)) {
+        throw error
+      }
+      approvalWarning = `${error.message}. Review the approval order manually; do not use batch approval.`
+    }
+    lines.push(
+      '#### 1. Review the stages',
+      '```bash',
+      stageCommands(record.releases, 'view', ' --json'),
+      '```',
+      '',
+      '#### 2. Download and inspect the packages',
+      'Compare each package, version, tag, and tarball integrity with the release record.',
+      '```bash',
+      stageCommands(record.releases, 'download'),
+      '```',
+      '',
+      '#### 3. Approve with npm 2FA',
+      ...(ordered ? [
+        'Run locally, after inspection. Dependencies are listed before dependents; the root is last.',
+        '```bash',
+        stageCommands(ordered, 'approve'),
+        '```',
+      ] : [approvalWarning]),
+      '',
+      '#### 4. Finish the release',
+      'After approval, dispatch once. npm malware scanning can delay publication. ' +
+        'This workflow checks npm once per minute for up to 15 minutes, ' +
+        'then creates the GitHub releases and tags.',
+      '```bash',
+      'gh workflow run release-published.yml \\',
+      `  --repo ${shellQuote(record.repository)} --ref ${shellQuote(record.branch)} \\`,
+      `  -f run-id=${shellQuote(record.runId)} -f attempt=${shellQuote(record.attempt)}`,
+      '```'
+    )
+  } else {
+    lines.push(
+      'Staging is incomplete. Do not approve or rerun staging. ' +
+        'Reconcile the recorded results with npm and the workflow logs first.'
+    )
+  }
+  const summary = lines.join('\n')
   process.stdout.write(summary + '\n')
   output('summary', summary)
+  output('state', staged ? 'staged' : 'none')
 }
 
 const main = async () => {
@@ -265,7 +413,11 @@ const main = async () => {
   }
 }
 
-main().catch(error => {
-  process.stderr.write(`${error.stack || error.message}\n`)
-  process.exitCode = 1
-})
+if (require.main === module) {
+  main().catch(error => {
+    process.stderr.write(`${error.stack || error.message}\n`)
+    process.exitCode = 1
+  })
+}
+
+module.exports = { stage, verify, report }

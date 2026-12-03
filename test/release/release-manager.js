@@ -2,6 +2,7 @@ const t = require('tap')
 const { execSync } = require('child_process')
 const ReleaseManager = require('../../lib/release/release-manager.js')
 const { releaseManager } = require('../fixtures/mock-release.js')
+const nock = require('nock')
 
 t.test('init', async t => {
   t.rejects(ReleaseManager.run())
@@ -81,4 +82,42 @@ t.test('backport filtering', async t => {
 t.test('wiki with headers', async t => {
   const result = await releaseManager(t, { pr: 207 })
   t.matchSnapshot(result)
+})
+
+t.test('stage-mode instructions contain only the merge handoff', async t => {
+  nock.disableNetConnect()
+  t.teardown(() => {
+    nock.cleanAll()
+    nock.enableNetConnect()
+  })
+  nock('https://api.github.com')
+    .get('/repos/test/repo/pulls/6')
+    .reply(200, {
+      number: 6,
+      body: '\n## [0.1.1]\n',
+      base: { ref: 'main', repo: { full_name: 'test/repo' } },
+      head: { ref: 'release-please--branches--main' },
+    })
+  const result = await ReleaseManager.run({
+    token: 'test',
+    repo: 'test/repo',
+    pr: 6,
+    defaultTag: 'latest',
+    publish: true,
+    publishMode: 'stage',
+    silent: true,
+  })
+  t.match(result, '### Release v0.1.1')
+  t.match(
+    result,
+    [
+      'gh pr checks 6 -R test/repo --watch',
+      'gh pr review 6 -R test/repo --approve',
+      'gh pr merge 6 -R test/repo --squash',
+    ].join('\n'),
+  )
+  t.notMatch(result, '- [ ]')
+  t.notMatch(result, 'npm stage approve')
+  t.notMatch(result, 'workflow run')
+  t.ok(nock.isDone(), 'does not fetch a wiki for the default staged process')
 })

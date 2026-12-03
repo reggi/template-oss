@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   verify:
+    timeout-minutes: 25
     concurrency:
       group: release-stage-$\{{ github.repository }}-$\{{ github.ref_name }}
       cancel-in-progress: false
@@ -57,7 +58,7 @@ jobs:
           run-id: $\{{ inputs.run-id }}
           github-token: $\{{ secrets.GITHUB_TOKEN }}
           path: $\{{ runner.temp }}/stage-release
-      - name: Verify public packages and tags
+      - name: Wait up to 15 minutes for public packages and tags
         id: verify
         env:
           PUBLISH_COMMAND: '{{{ json publishCommand }}}'
@@ -103,22 +104,23 @@ jobs:
               c.user?.login === 'github-actions[bot]' &&
               c.body?.startsWith('## Release Workflow') && c.body.includes(artifact))
             if (comment) {
+              const summary = comment.body.split('#### 1. Review the stages')[0].trimEnd()
               await github.rest.issues.updateComment({
                 owner, repo, comment_id: comment.id,
-                body: comment.body.replace(
-                  '- Publication: awaiting OIDC staging and maintainer approval',
+                body: summary.replace(
+                  /^- Publication: .*$/m,
                   `- Publication: public packages verified; integration ${process.env.INTEGRATION}`,
-                ) + `\n\nVerification run: ${verificationUrl}`,
+                ).replace('### Staged packages', '### Published packages')
+                  .replace(/\| staged \|$/gm, '| published |') +
+                  `\n\nVerification run: ${verificationUrl}`,
               })
             }
             const body = [
               '## Published Release',
-              `Source: ${process.env.SHA}`,
-              'All recorded package versions, tarball integrity values, and staging tags were verified on npm.',
-              'GitHub releases and tags were created after npm publication was verified.',
+              'npm versions, tags, and tarball integrity verified. GitHub releases and tags created.',
+              `Source: \`${process.env.SHA}\``,
               `Integration: ${process.env.INTEGRATION}`,
               `Verification run: ${verificationUrl}`,
-              'Complete the remaining release checklist only if integration succeeded or was not applicable.',
             ].join('\n\n')
             await github.rest.issues.createComment({
               owner, repo, issue_number, body,

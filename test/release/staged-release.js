@@ -2,9 +2,13 @@ const t = require('tap')
 const { join } = require('path')
 const RP = require('release-please')
 
-const setup = (t, { verified = true, version = '1.0.0', tagSha, completed = false } = {}) => {
+const setup = (
+  t,
+  { verified = true, version = '1.0.0', tagSha, completed = false, open = false, createError } = {},
+) => {
   const sha = 'a'.repeat(40)
-  const calls = { planned: 0, created: 0, claimed: 0, finished: 0 }
+  const calls = { planned: 0, created: 0, claimed: 0, finished: 0, states: [] }
+  let labels = ['autorelease: pending', 'release-state:staged', 'other-label']
   let created = completed
   const release = {
     path: '.',
@@ -35,13 +39,24 @@ const setup = (t, { verified = true, version = '1.0.0', tagSha, completed = fals
   }
   const releaseFile = join(t.testdir({ 'record.json': JSON.stringify(record) }), 'record.json')
   const github = {
-    addIssueLabels: async labels => {
+    addIssueLabels: async added => {
       calls.claimed++
-      candidate.pullRequest.labels.push(...labels)
+      candidate.pullRequest.labels.push(...added)
     },
     removeIssueLabels: async () => calls.finished++,
     octokit: {
+      paginate: async () => [{ sha }],
       rest: {
+        issues: {
+          addLabels: async ({ labels: added }) => {
+            calls.states.push(...added)
+            labels = [...new Set([...labels, ...added])]
+            return { data: labels.map(name => ({ name })) }
+          },
+          removeLabel: async ({ name }) => {
+            labels = labels.filter(label => label !== name)
+          },
+        },
         pulls: {
           get: async () => ({
             data: {
@@ -78,13 +93,16 @@ const setup = (t, { verified = true, version = '1.0.0', tagSha, completed = fals
     },
   }
   const manifest = {
-    createPullRequests: async () => [],
+    createPullRequests: async () => (open ? [{ number: 1 }] : []),
     buildReleases: async () => {
       calls.planned++
-      return completed ? [] : [candidate]
+      return completed || open ? [] : [candidate]
     },
     createReleases: async () => {
       calls.created++
+      if (createError) {
+        throw createError
+      }
       created = true
       return [{ ...release }]
     },
@@ -102,6 +120,7 @@ const setup = (t, { verified = true, version = '1.0.0', tagSha, completed = fals
   })
   return {
     calls,
+    labels: () => labels,
     releaseFile,
     run: options =>
       ReleasePlease.run({
@@ -129,6 +148,12 @@ t.test('staging plans and claims releases without creating GitHub releases or ta
   t.equal(s.calls.created, 0)
 })
 
+t.test('open stage-mode release PRs have only release-state:none', async t => {
+  const s = setup(t, { open: true })
+  await s.run()
+  t.same(s.labels(), ['autorelease: pending', 'other-label', 'release-state:none'])
+})
+
 t.test('verified npm publication permits GitHub release creation', async t => {
   const s = setup(t)
   const result = await s.run({ releaseFile: s.releaseFile })
@@ -136,6 +161,7 @@ t.test('verified npm publication permits GitHub release creation', async t => {
   t.equal(s.calls.created, 1)
   t.equal(s.calls.finished, 1)
   t.equal(result.releases[0].url, 'https://github.com/test/pkg/releases/tag/v1.0.0')
+  t.same(s.labels(), ['autorelease: pending', 'other-label', 'release-state:published'])
 })
 
 t.test('unverified npm publication prevents GitHub release creation', async t => {
@@ -143,18 +169,28 @@ t.test('unverified npm publication prevents GitHub release creation', async t =>
   await t.rejects(s.run({ releaseFile: s.releaseFile }), /Expected a verified staging record/)
   t.equal(s.calls.created, 0)
   t.equal(s.calls.planned, 0)
+  t.same(s.calls.states, [])
+})
+
+t.test('failed GitHub finalization leaves the staged state unchanged', async t => {
+  const s = setup(t, { createError: new Error('GitHub unavailable') })
+  await t.rejects(s.run({ releaseFile: s.releaseFile }), /GitHub unavailable/)
+  t.ok(s.labels().includes('release-state:staged'))
+  t.same(s.calls.states, [])
 })
 
 t.test('a changed release plan prevents GitHub release creation', async t => {
   const s = setup(t, { version: '2.0.0' })
   await t.rejects(s.run({ releaseFile: s.releaseFile }), /do not match the verified staging record/)
   t.equal(s.calls.created, 0)
+  t.same(s.calls.states, [])
 })
 
 t.test('an existing tag at another commit prevents GitHub release creation', async t => {
   const s = setup(t, { tagSha: 'b'.repeat(40) })
   await t.rejects(s.run({ releaseFile: s.releaseFile }), /Existing tag points to another commit/)
   t.equal(s.calls.created, 0)
+  t.same(s.calls.states, [])
 })
 
 t.test('verification can be repeated after GitHub release creation', async t => {
@@ -163,6 +199,7 @@ t.test('verification can be repeated after GitHub release creation', async t => 
   t.equal(s.calls.created, 0)
   t.equal(s.calls.finished, 0, 'does not try to remove an already removed staging label')
   t.equal(result.releases.length, 1)
+  t.ok(s.labels().includes('release-state:published'))
 })
 
 t.test('direct publishing still creates GitHub releases immediately', async t => {
@@ -171,4 +208,5 @@ t.test('direct publishing still creates GitHub releases immediately', async t =>
   t.equal(s.calls.created, 1)
   t.equal(s.calls.planned, 0)
   t.equal(s.calls.claimed, 0)
+  t.same(s.calls.states, [])
 })
