@@ -1,5 +1,6 @@
 const t = require('tap')
 const ChangelogNotes = require('../../lib/release/changelog.js')
+const { TagName } = require('release-please/build/src/util/tag-name.js')
 
 const mockGitHub = ({ commits, authors, refs, releases }) => ({
   repository: { owner: 'npm', repo: 'cli' },
@@ -65,6 +66,7 @@ const mockChangelog = async ({
   version = '1.0.0',
   refs,
   releases,
+  pendingReleases,
   commits: rawCommits = [
     {
       sha: 'a',
@@ -98,7 +100,7 @@ const mockChangelog = async ({
     .map(({ sha, ...rest }) => (shas ? { sha, ...rest } : { ...rest }))
 
   const github = mockGitHub({ commits, authors, refs, releases })
-  const changelog = new ChangelogNotes(github)
+  const changelog = new ChangelogNotes(github, { pendingReleases })
 
   const notes = await changelog.buildNotes(commits, {
     version,
@@ -272,6 +274,36 @@ t.test('exiting prerelease aggregates breaking notes from prereleases', async t 
     '### Features',
     '* [`a`](https://github.com/npm/cli/commit/a) post-prerelease feat',
     '* [`b`](https://github.com/npm/cli/commit/b) a feat that duplicates an existing breaking note',
+  ])
+})
+
+t.test('a staged prerelease retains breaking notes before its GitHub tag exists', async t => {
+  const changelog = await mockChangelog({
+    authors: false,
+    previousTag: 'v12.0.0-pre.1',
+    currentTag: 'v12.0.0',
+    version: '12.0.0',
+    refs: ['v12.0.0-pre.0'],
+    releases: {
+      'v12.0.0-pre.0': '### BREAKING CHANGES\n* earlier breaking note',
+    },
+    pendingReleases: [
+      {
+        tag: TagName.parse('v12.0.0-pre.1'),
+        notes: '### BREAKING CHANGES\n* earlier breaking note\n* staged breaking note',
+      },
+      {
+        tag: TagName.parse('child-v12.0.0-pre.1'),
+        notes: '### BREAKING CHANGES\n* unrelated workspace note',
+      },
+    ],
+    commits: [],
+  })
+  t.same(changelog, [
+    '## [12.0.0](https://github.com/npm/cli/compare/v12.0.0-pre.1...v12.0.0) (DATE)',
+    '### ⚠️ BREAKING CHANGES',
+    '* earlier breaking note',
+    '* staged breaking note',
   ])
 })
 

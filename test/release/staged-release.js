@@ -4,10 +4,19 @@ const RP = require('release-please')
 
 const setup = (
   t,
-  { verified = true, version = '1.0.0', tagSha, completed = false, open = false, createError } = {},
+  {
+    verified = true,
+    version = '1.0.0',
+    tagSha,
+    completed = false,
+    open = false,
+    staging = false,
+    preparing = false,
+    createError,
+  } = {},
 ) => {
   const sha = 'a'.repeat(40)
-  const calls = { planned: 0, created: 0, claimed: 0, finished: 0, states: [] }
+  const calls = { planned: 0, created: 0, claimed: 0, finished: 0, states: [], manifests: [] }
   let labels = ['autorelease: pending', 'release-state:staged', 'other-label']
   let created = completed
   const release = {
@@ -27,7 +36,14 @@ const setup = (
       toString: () => 'v1.0.0',
       version: { toString: () => version },
     },
-    pullRequest: { number: 1, labels: ['autorelease: pending'] },
+    pullRequest: {
+      number: 1,
+      labels: [
+        'autorelease: pending',
+        ...(staging ? ['autorelease: staging'] : []),
+        ...(preparing ? ['autorelease: preparing'] : []),
+      ],
+    },
   }
   const record = {
     repository: 'test/pkg',
@@ -39,11 +55,21 @@ const setup = (
   }
   const releaseFile = join(t.testdir({ 'record.json': JSON.stringify(record) }), 'record.json')
   const github = {
+    pullRequestIterator: async function* () {
+      if (open) {
+        yield { number: 1, labels: [...labels] }
+      }
+    },
     addIssueLabels: async added => {
       calls.claimed++
       candidate.pullRequest.labels.push(...added)
+      labels = [...new Set([...labels, ...added])]
     },
-    removeIssueLabels: async () => calls.finished++,
+    removeIssueLabels: async removed => {
+      calls.finished++
+      candidate.pullRequest.labels = candidate.pullRequest.labels.filter(label => !removed.includes(label))
+      labels = labels.filter(label => !removed.includes(label))
+    },
     octokit: {
       paginate: async () => [{ sha }],
       rest: {
@@ -111,7 +137,12 @@ const setup = (
     'release-please': {
       ...RP,
       GitHub: { create: async () => github },
-      Manifest: { fromManifest: async () => manifest },
+      Manifest: {
+        fromManifest: async (...args) => {
+          calls.manifests.push(args[4])
+          return manifest
+        },
+      },
       registerChangelogNotes: () => undefined,
       registerVersioningStrategy: () => undefined,
       registerPlugin: () => undefined,
@@ -151,7 +182,20 @@ t.test('staging plans and claims releases without creating GitHub releases or ta
 t.test('open stage-mode release PRs have only release-state:none', async t => {
   const s = setup(t, { open: true })
   await s.run()
-  t.same(s.labels(), ['autorelease: pending', 'other-label', 'release-state:none'])
+  t.same(s.labels(), ['autorelease: pending', 'other-label', 'autorelease: preparing', 'release-state:none'])
+})
+
+t.test('pending releases anchor next PR planning without clearing their pending state or restaging', async t => {
+  const s = setup(t, { staging: true, preparing: true })
+  const result = await s.run()
+  t.equal(result.releases, null)
+  t.match(s.calls.manifests[1], {
+    labels: ['autorelease: pending', 'autorelease: preparing'],
+    lastReleaseSha: 'a'.repeat(40),
+  })
+  t.ok(s.labels().includes('autorelease: pending'))
+  t.equal(s.calls.claimed, 0)
+  t.equal(s.calls.created, 0)
 })
 
 t.test('verified npm publication permits GitHub release creation', async t => {
