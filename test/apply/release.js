@@ -168,6 +168,24 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
     }
   }
   const commentScript = postRelease.steps.find(step => step.name === 'Create Release PR Comment Text').with.script
+  t.equal(postRelease.steps.find(step => step.id === 'conclusion').if, 'always()')
+  t.match(
+    postRelease.steps.find(step => step.id === 'conclusion').run,
+    "contains(steps.*.outcome, 'failure')",
+    'reports failures in the reporting job itself',
+  )
+  t.equal(postRelease.steps.find(step => step.id === 'comment-text').if, 'always()')
+  t.equal(
+    postRelease.steps.find(step => step.name === 'Create Release PR Comment').if,
+    'always() && steps.comment-text.outputs.result',
+    'appends the report even after an earlier step fails',
+  )
+  for (const id of ['staging-record', 'staging']) {
+    t.notOk(
+      postRelease.steps.find(step => step.id === id)['continue-on-error'],
+      'record download and parsing failures still fail the job',
+    )
+  }
   for (const [state, result] of [
     ['staged', 'white_check_mark'],
     ['none', 'white_check_mark'],
@@ -179,6 +197,9 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
           RESULT: result,
           STAGING_STATE: state,
           STAGING_SUMMARY: 'The package table',
+          RECORD_DOWNLOAD: 'success',
+          SUMMARY_READ: 'success',
+          RUN_ATTEMPT: '2',
         },
       },
       context: { repo: { owner: 'test', repo: 'repo' }, runId: 123 },
@@ -186,6 +207,7 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
     t.match(body, '## Release Workflow')
     t.match(body, `Workflow run: :${result}:`)
     t.match(body, 'https://github.com/test/repo/actions/runs/123')
+    t.match(body, '/actions/runs/123/attempts/2')
     t.match(
       body,
       state === 'staged'
@@ -196,6 +218,34 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
     if (result === 'x') {
       t.match(body, 'The post-release workflow failed for this release.')
     }
+  }
+  for (const [download, read] of [
+    ['failure', 'skipped'],
+    ['success', 'failure'],
+    ['skipped', 'skipped'],
+  ]) {
+    const body = await vm.runInNewContext(`(async () => { ${commentScript}\n})()`, {
+      process: {
+        env: {
+          RESULT: 'x',
+          RECORD_DOWNLOAD: download,
+          SUMMARY_READ: read,
+          RUN_ATTEMPT: '2',
+          STAGING_STATE: 'staged',
+          STAGING_SUMMARY: 'Untrusted partial summary: npm stage approve unsafe-id',
+        },
+      },
+      context: { repo: { owner: 'test', repo: 'repo' }, runId: 123 },
+    })
+    t.match(body, 'Publication: staging status unavailable; reconcile before approval or retry')
+    t.match(body, 'Expected artifact: `stage-release-123-2`')
+    t.match(body, `Artifact download: ${download}`)
+    t.match(body, `Summary read: ${read}`)
+    t.match(body, 'A missing record does not prove that no packages were staged.')
+    t.match(body, 'The post-release workflow failed for this release.')
+    t.notMatch(body, 'awaiting maintainer approval')
+    t.notMatch(body, 'npm stage approve')
+    t.notMatch(body, 'undefined')
   }
   const resultScript = publishedWorkflow.jobs.result.steps[0].with.script
   const originalBody = [

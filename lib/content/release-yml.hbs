@@ -211,6 +211,7 @@ jobs:
       {{#if stagePublish}}
       {{> stepGitYml }}
       - name: Download staging record
+        id: staging-record
         uses: actions/download-artifact@v8
         with:
           name: stage-release-$\{{ github.run_id }}-$\{{ github.run_attempt }}
@@ -230,10 +231,13 @@ jobs:
       {{/if}}
       - name: Get Post Release Conclusion
         id: conclusion
+        {{#if stagePublish}}
+        if: always()
+        {{/if}}
         run: |
-          if [[ "$\{{ contains(needs.*.result, 'failure') }}" == "true" ]]; then
+          if [[ "$\{{ contains(needs.*.result, 'failure'){{#if stagePublish}} || contains(steps.*.outcome, 'failure'){{/if}} }}" == "true" ]]; then
             result="x"
-          elif [[ "$\{{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+          elif [[ "$\{{ contains(needs.*.result, 'cancelled'){{#if stagePublish}} || contains(steps.*.outcome, 'cancelled'){{/if}} }}" == "true" ]]; then
             result="heavy_multiplication_x"
           else
             result="white_check_mark"
@@ -241,6 +245,9 @@ jobs:
           echo "result=$result" >> $GITHUB_OUTPUT
       - name: Create Release PR Comment Text
         id: comment-text
+        {{#if stagePublish}}
+        if: always()
+        {{/if}}
         uses: actions/github-script@v7
         env:
           RESULT: $\{{ steps.conclusion.outputs.result }}
@@ -250,6 +257,9 @@ jobs:
           {{#if stagePublish}}
           STAGING_SUMMARY: $\{{ steps.staging.outputs.summary }}
           STAGING_STATE: $\{{ steps.staging.outputs.state }}
+          RECORD_DOWNLOAD: $\{{ steps.staging-record.outcome }}
+          SUMMARY_READ: $\{{ steps.staging.outcome }}
+          RUN_ATTEMPT: $\{{ github.run_attempt }}
           {{/if}}
         with:
           result-encoding: string
@@ -264,14 +274,30 @@ jobs:
               {{#unless stagePublish}}
               ...releases.map(r => `- \`${r.pkgName}@${r.version}\` ${r.url}`),
               {{/unless}}
-              `- Workflow run: :${RESULT}: https://github.com/${owner}/${repo}/actions/runs/${runId}`,
+              `- Workflow run: :${RESULT}: https://github.com/${owner}/${repo}/actions/runs/${runId}{{#if stagePublish}}/attempts/${process.env.RUN_ATTEMPT}{{/if}}`,
             ]
             {{#if stagePublish}}
-            const publication = process.env.STAGING_STATE === 'staged'
-              ? 'staged; awaiting maintainer approval'
-              : 'staging incomplete; reconcile before approval or retry'
-            body.push(`- Publication: ${publication}`)
-            body.push(process.env.STAGING_SUMMARY)
+            const { RECORD_DOWNLOAD, SUMMARY_READ, STAGING_SUMMARY, STAGING_STATE } = process.env
+            const hasSummary = RECORD_DOWNLOAD === 'success' &&
+              SUMMARY_READ === 'success' && STAGING_SUMMARY
+            if (hasSummary) {
+              const publication = STAGING_STATE === 'staged'
+                ? 'staged; awaiting maintainer approval'
+                : 'staging incomplete; reconcile before approval or retry'
+              body.push(`- Publication: ${publication}`)
+              body.push(STAGING_SUMMARY)
+            } else {
+              body.push('- Publication: staging status unavailable; reconcile before approval or retry')
+              body.push([
+                'The staging record could not be downloaded or read for this attempt.',
+                `- Expected artifact: \`stage-release-${runId}-${process.env.RUN_ATTEMPT}\``,
+                `- Artifact download: ${RECORD_DOWNLOAD || 'not completed'}`,
+                `- Summary read: ${SUMMARY_READ || 'not completed'}`,
+                '',
+                'Inspect the failed staging job, earlier attempt records, and npm state before approving or retrying.',
+                'A missing record does not prove that no packages were staged.',
+              ].join('\n'))
+            }
             {{/if}}
             if (RESULT !== 'white_check_mark') {
               body.push(':rotating_light::rotating_light::rotating_light:')
@@ -283,7 +309,7 @@ jobs:
             }
             return body.join('\n\n').trim()
       - name: Create Release PR Comment
-        if: steps.comment-text.outputs.result
+        if: {{#if stagePublish}}always() && {{/if}}steps.comment-text.outputs.result
         uses: peter-evans/create-or-update-comment@v3
         with:
           issue-number: $\{{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
