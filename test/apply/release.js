@@ -126,9 +126,15 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
     'persist-credentials': false,
   })
   t.match(readinessSteps[1].with.script, "require('./.github/scripts/release-readiness.js')")
+  t.equal(readinessSteps[1].env.PR_SHA, '${{ github.event.pull_request.head.sha }}')
+  t.match(readinessSteps[1].with.script, 'headSha: process.env.PR_SHA')
+  t.equal(
+    workflow.jobs.update.steps.find(step => step.name === 'Check release readiness').env.PR_SHA,
+    '${{ steps.commit.outputs.sha }}',
+  )
   t.match(
     workflow.jobs.update.steps.find(step => step.name === 'Check release readiness').with.script,
-    'readiness.update(',
+    'headSha: process.env.PR_SHA',
   )
   t.ok(
     workflow.jobs.update.steps.findIndex(step => step.name === 'Check release readiness') >

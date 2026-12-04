@@ -144,6 +144,15 @@ t.test('finalization refreshes the same check on the current release PR head', a
   t.equal(s.checks[1].conclusion, 'success')
 })
 
+t.test('the known amended SHA is checked even when the PR API still returns its old head', async t => {
+  const s = setup()
+  await readiness.update(s.github, s.repo, 10)
+  const headSha = 'c'.repeat(40)
+  await readiness.update(s.github, s.repo, 10, { headSha })
+  t.equal(s.checks.length, 2)
+  t.match(s.checks[1], { head_sha: headSha, conclusion: 'failure' })
+})
+
 t.test('GitHub lookup failures leave a failed check and propagate the error', async t => {
   const s = setup({ error: new Error('GitHub unavailable') })
   await t.rejects(readiness.update(s.github, s.repo, 10), /GitHub unavailable/)

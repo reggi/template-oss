@@ -97,10 +97,13 @@ jobs:
         uses: actions/github-script@v7
         env:
           PR_NUMBER: $\{{ needs.release.outputs.pr-number }}
+          PR_SHA: $\{{ steps.commit.outputs.sha }}
         with:
           script: |
             const readiness = require('./.github/scripts/release-readiness.{{ cjsExt }}')
-            await readiness.update(github, context.repo, Number(process.env.PR_NUMBER))
+            await readiness.update(github, context.repo, Number(process.env.PR_NUMBER), {
+              headSha: process.env.PR_SHA,
+            })
       {{/if}}
       - name: Create Check
         id: create-check
