@@ -11,6 +11,9 @@ permissions:
   contents: write
   pull-requests: write
   checks: write
+  {{#if stagePublish}}
+  issues: read
+  {{/if}}
 
 jobs:
   release:
@@ -25,7 +28,6 @@ jobs:
       pr-number: $\{{ steps.release.outputs.pr-number }}
       pr-sha: $\{{ steps.release.outputs.pr-sha }}
       releases: $\{{ steps.release.outputs.releases }}
-      comment-id: $\{{ steps.create-comment.outputs.comment-id || steps.update-comment.outputs.comment-id }}
       check-id: $\{{ steps.create-check.outputs.check-id }}
     {{> jobYml jobName="Release" }}
       - name: Release Please
@@ -33,39 +35,16 @@ jobs:
         env:
           GITHUB_TOKEN: $\{{ secrets.GITHUB_TOKEN }}
         run: {{ rootNpxPath }} --offline template-oss-release-please --branch="$\{{ github.ref_name }}" --backport="{{ backport }}" --defaultTag="{{ defaultPublishTag }}"{{#if stagePublish}} --publishMode=stage{{/if}}
-      - name: Create Release Manager Comment Text
-        if: steps.release.outputs.pr-number
+      {{#if stagePublish}}
+      - name: Refresh open release readiness
         uses: actions/github-script@v7
-        id: comment-text
+        env:
+          RELEASE_BRANCH: $\{{ github.ref_name }}
         with:
-          result-encoding: string
           script: |
-            const { runId, repo: { owner, repo } } = context
-            const { data: workflow } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })
-            return['## Release Manager', `Release workflow run: ${workflow.html_url}`].join('\n\n')
-      - name: Find Release Manager Comment
-        uses: peter-evans/find-comment@v2
-        if: steps.release.outputs.pr-number
-        id: found-comment
-        with:
-          issue-number: $\{{ steps.release.outputs.pr-number }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Manager'
-      - name: Create Release Manager Comment
-        id: create-comment
-        if: steps.release.outputs.pr-number && !steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          issue-number: $\{{ steps.release.outputs.pr-number }}
-          body: $\{{ steps.comment-text.outputs.result }}
-      - name: Update Release Manager Comment
-        id: update-comment
-        if: steps.release.outputs.pr-number && steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          comment-id: $\{{ steps.found-comment.outputs.comment-id }}
-          body: $\{{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
+            const readiness = require('./.github/scripts/release-readiness.{{ cjsExt }}')
+            await readiness.refresh(github, context.repo, process.env.RELEASE_BRANCH)
+      {{/if}}
       - name: Create Check
         id: create-check
         uses: ./.github/actions/create-check
@@ -90,16 +69,21 @@ jobs:
         env:
           GITHUB_TOKEN: $\{{ secrets.GITHUB_TOKEN }}
         run: {{ rootNpmPath }} exec --offline -- template-oss-release-manager --pr="$\{{ needs.release.outputs.pr-number }}" --backport="{{ backport }}" --defaultTag="{{ defaultPublishTag }}" {{~#if lockfile}} --lockfile{{/if}} {{~#if publish}} --publish{{/if}} {{~#if stagePublish}} --publishMode=stage{{/if}} {{~#if releaseProcessFile}} --releaseProcessFile="{{ releaseProcessFile }}"{{/if}}
-      - name: Append Release Manager Comment
+      - name: Create Release Manager Comment
+        id: create-comment
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: $\{{ needs.release.outputs.comment-id }}
-          body: $\{{ steps.comment-text.outputs.result }}
-          edit-mode: 'append'
+          issue-number: $\{{ needs.release.outputs.pr-number }}
+          body: |
+            ## Release Manager
+
+            Release workflow run: $\{{ github.server_url }}/$\{{ github.repository }}/actions/runs/$\{{ github.run_id }}
+
+            $\{{ steps.comment-text.outputs.result }}
       - name: Run Post Pull Request Actions
         env:
           GITHUB_TOKEN: $\{{ secrets.GITHUB_TOKEN }}
-        run: {{ rootNpmPath }} run rp-pull-request --ignore-scripts {{~#if allFlags}} {{ allFlags }}{{else}} --if-present{{/if}} -- --pr="$\{{ needs.release.outputs.pr-number }}" --commentId="$\{{ needs.release.outputs.comment-id }}"
+        run: {{ rootNpmPath }} run rp-pull-request --ignore-scripts {{~#if allFlags}} {{ allFlags }}{{else}} --if-present{{/if}} -- --pr="$\{{ needs.release.outputs.pr-number }}" --commentId="$\{{ steps.create-comment.outputs.comment-id }}"
       - name: Commit
         id: commit
         env:
@@ -108,6 +92,16 @@ jobs:
           git commit --all --amend --no-edit || true
           git push --force-with-lease
           echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+      {{#if stagePublish}}
+      - name: Check release readiness
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: $\{{ needs.release.outputs.pr-number }}
+        with:
+          script: |
+            const readiness = require('./.github/scripts/release-readiness.{{ cjsExt }}')
+            await readiness.update(github, context.repo, Number(process.env.PR_NUMBER))
+      {{/if}}
       - name: Create Check
         id: create-check
         uses: ./.github/actions/create-check
@@ -242,20 +236,14 @@ jobs:
             result="white_check_mark"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
-      - name: Find Release PR Comment
-        uses: peter-evans/find-comment@v2
-        id: found-comment
-        with:
-          issue-number: $\{{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Workflow'
       - name: Create Release PR Comment Text
         id: comment-text
-        if: steps.found-comment.outputs.comment-id
         uses: actions/github-script@v7
         env:
           RESULT: $\{{ steps.conclusion.outputs.result }}
-          BODY: $\{{ steps.found-comment.outputs.comment-body }}
+          {{#unless stagePublish}}
+          RELEASES: $\{{ needs.release.outputs.releases }}
+          {{/unless}}
           {{#if stagePublish}}
           STAGING_SUMMARY: $\{{ steps.staging.outputs.summary }}
           STAGING_STATE: $\{{ steps.staging.outputs.state }}
@@ -263,13 +251,23 @@ jobs:
         with:
           result-encoding: string
           script: |
-            const { RESULT, BODY } = process.env
-            const body = [BODY.replace(/(Workflow run: :)[a-z_]+(:)/, `$1${RESULT}$2`)]
+            const { RESULT } = process.env
+            {{#unless stagePublish}}
+            const releases = JSON.parse(process.env.RELEASES)
+            {{/unless}}
+            const { runId, repo: { owner, repo } } = context
+            const body = [
+              '## Release Workflow',
+              {{#unless stagePublish}}
+              ...releases.map(r => `- \`${r.pkgName}@${r.version}\` ${r.url}`),
+              {{/unless}}
+              `- Workflow run: :${RESULT}: https://github.com/${owner}/${repo}/actions/runs/${runId}`,
+            ]
             {{#if stagePublish}}
             const publication = process.env.STAGING_STATE === 'staged'
               ? 'staged; awaiting maintainer approval'
               : 'staging incomplete; reconcile before approval or retry'
-            body[0] = body[0].replace(/^- Publication: .*$/m, `- Publication: ${publication}`)
+            body.push(`- Publication: ${publication}`)
             body.push(process.env.STAGING_SUMMARY)
             {{/if}}
             if (RESULT !== 'white_check_mark') {
@@ -281,11 +279,10 @@ jobs:
               body.push(':rotating_light::rotating_light::rotating_light:')
             }
             return body.join('\n\n').trim()
-      - name: Update Release PR Comment
+      - name: Create Release PR Comment
         if: steps.comment-text.outputs.result
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: $\{{ steps.found-comment.outputs.comment-id }}
+          issue-number: $\{{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
           body: $\{{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
             

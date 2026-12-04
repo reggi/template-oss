@@ -362,7 +362,7 @@ permissions:
 jobs:
   audit:
     name: Audit Dependencies
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -420,7 +420,7 @@ permissions:
 jobs:
   lint-all:
     name: Lint All
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -468,7 +468,7 @@ jobs:
 
   test-all:
     name: Test All - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -560,7 +560,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -591,7 +591,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -702,7 +702,7 @@ permissions:
 jobs:
   template-oss:
     name: template-oss
-    if: github.repository_owner == 'npm' && github.actor == 'dependabot[bot]'
+    if: github.repository_owner == 'reggi' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -834,7 +834,7 @@ permissions:
 jobs:
   commitlint:
     name: Lint Commits
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -965,10 +965,9 @@ jobs:
       pr-number: \${{ steps.release.outputs.pr-number }}
       pr-sha: \${{ steps.release.outputs.pr-sha }}
       releases: \${{ steps.release.outputs.releases }}
-      comment-id: \${{ steps.create-comment.outputs.comment-id || steps.update-comment.outputs.comment-id }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Release
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -997,39 +996,6 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npx --offline template-oss-release-please --branch="\${{ github.ref_name }}" --backport="" --defaultTag="latest"
-      - name: Create Release Manager Comment Text
-        if: steps.release.outputs.pr-number
-        uses: actions/github-script@v7
-        id: comment-text
-        with:
-          result-encoding: string
-          script: |
-            const { runId, repo: { owner, repo } } = context
-            const { data: workflow } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })
-            return['## Release Manager', \`Release workflow run: \${workflow.html_url}\`].join('/n/n')
-      - name: Find Release Manager Comment
-        uses: peter-evans/find-comment@v2
-        if: steps.release.outputs.pr-number
-        id: found-comment
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Manager'
-      - name: Create Release Manager Comment
-        id: create-comment
-        if: steps.release.outputs.pr-number && !steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          body: \${{ steps.comment-text.outputs.result }}
-      - name: Update Release Manager Comment
-        id: update-comment
-        if: steps.release.outputs.pr-number && steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
       - name: Create Check
         id: create-check
         uses: ./.github/actions/create-check
@@ -1045,7 +1011,7 @@ jobs:
       sha: \${{ steps.commit.outputs.sha }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Update - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1077,16 +1043,21 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npm exec --offline -- template-oss-release-manager --pr="\${{ needs.release.outputs.pr-number }}" --backport="" --defaultTag="latest"
-      - name: Append Release Manager Comment
+      - name: Create Release Manager Comment
+        id: create-comment
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ needs.release.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'append'
+          issue-number: \${{ needs.release.outputs.pr-number }}
+          body: |
+            ## Release Manager
+
+            Release workflow run: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
+
+            \${{ steps.comment-text.outputs.result }}
       - name: Run Post Pull Request Actions
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        run: npm run rp-pull-request --ignore-scripts --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ needs.release.outputs.comment-id }}"
+        run: npm run rp-pull-request --ignore-scripts --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ steps.create-comment.outputs.comment-id }}"
       - name: Commit
         id: commit
         env:
@@ -1122,7 +1093,7 @@ jobs:
   post-ci:
     needs: [ release, update, ci ]
     name: Post CI - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1136,8 +1107,10 @@ jobs:
             result="failure"
           elif [[ "\${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             result="cancelled"
-          else
+          elif [[ "\${{ needs.update.result }}" == "success" && "\${{ needs.ci.result }}" == "success" ]]; then
             result="success"
+          else
+            result="failure"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
       - name: Conclude Check
@@ -1152,7 +1125,7 @@ jobs:
     outputs:
       comment-id: \${{ steps.create-comment.outputs.comment-id }}
     name: Post Release - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1194,7 +1167,7 @@ jobs:
   post-release-integration:
     needs: [ release, release-integration, post-release ]
     name: Post Release Integration - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1211,25 +1184,23 @@ jobs:
             result="white_check_mark"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
-      - name: Find Release PR Comment
-        uses: peter-evans/find-comment@v2
-        id: found-comment
-        with:
-          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Workflow'
       - name: Create Release PR Comment Text
         id: comment-text
-        if: steps.found-comment.outputs.comment-id
         uses: actions/github-script@v7
         env:
           RESULT: \${{ steps.conclusion.outputs.result }}
-          BODY: \${{ steps.found-comment.outputs.comment-body }}
+          RELEASES: \${{ needs.release.outputs.releases }}
         with:
           result-encoding: string
           script: |
-            const { RESULT, BODY } = process.env
-            const body = [BODY.replace(/(Workflow run: :)[a-z_]+(:)/, \`$1\${RESULT}$2\`)]
+            const { RESULT } = process.env
+            const releases = JSON.parse(process.env.RELEASES)
+            const { runId, repo: { owner, repo } } = context
+            const body = [
+              '## Release Workflow',
+              ...releases.map(r => \`- /\`\${r.pkgName}@\${r.version}/\` \${r.url}\`),
+              \`- Workflow run: :\${RESULT}: https://github.com/\${owner}/\${repo}/actions/runs/\${runId}\`,
+            ]
             if (RESULT !== 'white_check_mark') {
               body.push(':rotating_light::rotating_light::rotating_light:')
               body.push([
@@ -1239,13 +1210,12 @@ jobs:
               body.push(':rotating_light::rotating_light::rotating_light:')
             }
             return body.join('/n/n').trim()
-      - name: Update Release PR Comment
+      - name: Create Release PR Comment
         if: steps.comment-text.outputs.result
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
+          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
           body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
 
 .gitignore
 ========================================
@@ -1825,7 +1795,7 @@ permissions:
 jobs:
   audit:
     name: Audit Dependencies
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1882,7 +1852,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1913,7 +1883,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -1992,7 +1962,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2023,7 +1993,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -2103,7 +2073,7 @@ permissions:
 jobs:
   lint-all:
     name: Lint All
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2151,7 +2121,7 @@ jobs:
 
   test-all:
     name: Test All - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -2249,7 +2219,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2280,7 +2250,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -2391,7 +2361,7 @@ permissions:
 jobs:
   template-oss:
     name: template-oss
-    if: github.repository_owner == 'npm' && github.actor == 'dependabot[bot]'
+    if: github.repository_owner == 'reggi' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2523,7 +2493,7 @@ permissions:
 jobs:
   commitlint:
     name: Lint Commits
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2654,10 +2624,9 @@ jobs:
       pr-number: \${{ steps.release.outputs.pr-number }}
       pr-sha: \${{ steps.release.outputs.pr-sha }}
       releases: \${{ steps.release.outputs.releases }}
-      comment-id: \${{ steps.create-comment.outputs.comment-id || steps.update-comment.outputs.comment-id }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Release
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2686,39 +2655,6 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npx --offline template-oss-release-please --branch="\${{ github.ref_name }}" --backport="" --defaultTag="latest"
-      - name: Create Release Manager Comment Text
-        if: steps.release.outputs.pr-number
-        uses: actions/github-script@v7
-        id: comment-text
-        with:
-          result-encoding: string
-          script: |
-            const { runId, repo: { owner, repo } } = context
-            const { data: workflow } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })
-            return['## Release Manager', \`Release workflow run: \${workflow.html_url}\`].join('/n/n')
-      - name: Find Release Manager Comment
-        uses: peter-evans/find-comment@v2
-        if: steps.release.outputs.pr-number
-        id: found-comment
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Manager'
-      - name: Create Release Manager Comment
-        id: create-comment
-        if: steps.release.outputs.pr-number && !steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          body: \${{ steps.comment-text.outputs.result }}
-      - name: Update Release Manager Comment
-        id: update-comment
-        if: steps.release.outputs.pr-number && steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
       - name: Create Check
         id: create-check
         uses: ./.github/actions/create-check
@@ -2734,7 +2670,7 @@ jobs:
       sha: \${{ steps.commit.outputs.sha }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Update - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2766,16 +2702,21 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npm exec --offline -- template-oss-release-manager --pr="\${{ needs.release.outputs.pr-number }}" --backport="" --defaultTag="latest"
-      - name: Append Release Manager Comment
+      - name: Create Release Manager Comment
+        id: create-comment
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ needs.release.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'append'
+          issue-number: \${{ needs.release.outputs.pr-number }}
+          body: |
+            ## Release Manager
+
+            Release workflow run: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
+
+            \${{ steps.comment-text.outputs.result }}
       - name: Run Post Pull Request Actions
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        run: npm run rp-pull-request --ignore-scripts --workspaces --include-workspace-root --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ needs.release.outputs.comment-id }}"
+        run: npm run rp-pull-request --ignore-scripts --workspaces --include-workspace-root --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ steps.create-comment.outputs.comment-id }}"
       - name: Commit
         id: commit
         env:
@@ -2811,7 +2752,7 @@ jobs:
   post-ci:
     needs: [ release, update, ci ]
     name: Post CI - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2825,8 +2766,10 @@ jobs:
             result="failure"
           elif [[ "\${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             result="cancelled"
-          else
+          elif [[ "\${{ needs.update.result }}" == "success" && "\${{ needs.ci.result }}" == "success" ]]; then
             result="success"
+          else
+            result="failure"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
       - name: Conclude Check
@@ -2841,7 +2784,7 @@ jobs:
     outputs:
       comment-id: \${{ steps.create-comment.outputs.comment-id }}
     name: Post Release - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2883,7 +2826,7 @@ jobs:
   post-release-integration:
     needs: [ release, release-integration, post-release ]
     name: Post Release Integration - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -2900,25 +2843,23 @@ jobs:
             result="white_check_mark"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
-      - name: Find Release PR Comment
-        uses: peter-evans/find-comment@v2
-        id: found-comment
-        with:
-          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Workflow'
       - name: Create Release PR Comment Text
         id: comment-text
-        if: steps.found-comment.outputs.comment-id
         uses: actions/github-script@v7
         env:
           RESULT: \${{ steps.conclusion.outputs.result }}
-          BODY: \${{ steps.found-comment.outputs.comment-body }}
+          RELEASES: \${{ needs.release.outputs.releases }}
         with:
           result-encoding: string
           script: |
-            const { RESULT, BODY } = process.env
-            const body = [BODY.replace(/(Workflow run: :)[a-z_]+(:)/, \`$1\${RESULT}$2\`)]
+            const { RESULT } = process.env
+            const releases = JSON.parse(process.env.RELEASES)
+            const { runId, repo: { owner, repo } } = context
+            const body = [
+              '## Release Workflow',
+              ...releases.map(r => \`- /\`\${r.pkgName}@\${r.version}/\` \${r.url}\`),
+              \`- Workflow run: :\${RESULT}: https://github.com/\${owner}/\${repo}/actions/runs/\${runId}\`,
+            ]
             if (RESULT !== 'white_check_mark') {
               body.push(':rotating_light::rotating_light::rotating_light:')
               body.push([
@@ -2928,13 +2869,12 @@ jobs:
               body.push(':rotating_light::rotating_light::rotating_light:')
             }
             return body.join('/n/n').trim()
-      - name: Update Release PR Comment
+      - name: Create Release PR Comment
         if: steps.comment-text.outputs.result
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
+          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
           body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
 
 .gitignore
 ========================================
@@ -3586,7 +3526,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -3617,7 +3557,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -3696,7 +3636,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -3727,7 +3667,7 @@ jobs:
 
   test:
     name: Test - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -3807,7 +3747,7 @@ permissions:
 jobs:
   lint-all:
     name: Lint All
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -3855,7 +3795,7 @@ jobs:
 
   test-all:
     name: Test All - \${{ matrix.platform.name }} - \${{ matrix.node-version }}
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     strategy:
       fail-fast: false
       matrix:
@@ -3937,7 +3877,7 @@ permissions:
 jobs:
   template-oss:
     name: template-oss
-    if: github.repository_owner == 'npm' && github.actor == 'dependabot[bot]'
+    if: github.repository_owner == 'reggi' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4069,7 +4009,7 @@ permissions:
 jobs:
   commitlint:
     name: Lint Commits
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4200,10 +4140,9 @@ jobs:
       pr-number: \${{ steps.release.outputs.pr-number }}
       pr-sha: \${{ steps.release.outputs.pr-sha }}
       releases: \${{ steps.release.outputs.releases }}
-      comment-id: \${{ steps.create-comment.outputs.comment-id || steps.update-comment.outputs.comment-id }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Release
-    if: github.repository_owner == 'npm'
+    if: github.repository_owner == 'reggi'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4232,39 +4171,6 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npx --offline template-oss-release-please --branch="\${{ github.ref_name }}" --backport="" --defaultTag="latest"
-      - name: Create Release Manager Comment Text
-        if: steps.release.outputs.pr-number
-        uses: actions/github-script@v7
-        id: comment-text
-        with:
-          result-encoding: string
-          script: |
-            const { runId, repo: { owner, repo } } = context
-            const { data: workflow } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })
-            return['## Release Manager', \`Release workflow run: \${workflow.html_url}\`].join('/n/n')
-      - name: Find Release Manager Comment
-        uses: peter-evans/find-comment@v2
-        if: steps.release.outputs.pr-number
-        id: found-comment
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Manager'
-      - name: Create Release Manager Comment
-        id: create-comment
-        if: steps.release.outputs.pr-number && !steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          issue-number: \${{ steps.release.outputs.pr-number }}
-          body: \${{ steps.comment-text.outputs.result }}
-      - name: Update Release Manager Comment
-        id: update-comment
-        if: steps.release.outputs.pr-number && steps.found-comment.outputs.comment-id
-        uses: peter-evans/create-or-update-comment@v3
-        with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
       - name: Create Check
         id: create-check
         uses: ./.github/actions/create-check
@@ -4280,7 +4186,7 @@ jobs:
       sha: \${{ steps.commit.outputs.sha }}
       check-id: \${{ steps.create-check.outputs.check-id }}
     name: Update - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4312,16 +4218,21 @@ jobs:
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: npm exec --offline -- template-oss-release-manager --pr="\${{ needs.release.outputs.pr-number }}" --backport="" --defaultTag="latest"
-      - name: Append Release Manager Comment
+      - name: Create Release Manager Comment
+        id: create-comment
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ needs.release.outputs.comment-id }}
-          body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'append'
+          issue-number: \${{ needs.release.outputs.pr-number }}
+          body: |
+            ## Release Manager
+
+            Release workflow run: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
+
+            \${{ steps.comment-text.outputs.result }}
       - name: Run Post Pull Request Actions
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        run: npm run rp-pull-request --ignore-scripts --workspaces --include-workspace-root --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ needs.release.outputs.comment-id }}"
+        run: npm run rp-pull-request --ignore-scripts --workspaces --include-workspace-root --if-present -- --pr="\${{ needs.release.outputs.pr-number }}" --commentId="\${{ steps.create-comment.outputs.comment-id }}"
       - name: Commit
         id: commit
         env:
@@ -4357,7 +4268,7 @@ jobs:
   post-ci:
     needs: [ release, update, ci ]
     name: Post CI - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.pr && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.pr && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4371,8 +4282,10 @@ jobs:
             result="failure"
           elif [[ "\${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             result="cancelled"
-          else
+          elif [[ "\${{ needs.update.result }}" == "success" && "\${{ needs.ci.result }}" == "success" ]]; then
             result="success"
+          else
+            result="failure"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
       - name: Conclude Check
@@ -4387,7 +4300,7 @@ jobs:
     outputs:
       comment-id: \${{ steps.create-comment.outputs.comment-id }}
     name: Post Release - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4429,7 +4342,7 @@ jobs:
   post-release-integration:
     needs: [ release, release-integration, post-release ]
     name: Post Release Integration - Release
-    if: github.repository_owner == 'npm' && needs.release.outputs.releases && always()
+    if: github.repository_owner == 'reggi' && needs.release.outputs.releases && always()
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -4446,25 +4359,23 @@ jobs:
             result="white_check_mark"
           fi
           echo "result=$result" >> $GITHUB_OUTPUT
-      - name: Find Release PR Comment
-        uses: peter-evans/find-comment@v2
-        id: found-comment
-        with:
-          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
-          comment-author: 'github-actions[bot]'
-          body-includes: '## Release Workflow'
       - name: Create Release PR Comment Text
         id: comment-text
-        if: steps.found-comment.outputs.comment-id
         uses: actions/github-script@v7
         env:
           RESULT: \${{ steps.conclusion.outputs.result }}
-          BODY: \${{ steps.found-comment.outputs.comment-body }}
+          RELEASES: \${{ needs.release.outputs.releases }}
         with:
           result-encoding: string
           script: |
-            const { RESULT, BODY } = process.env
-            const body = [BODY.replace(/(Workflow run: :)[a-z_]+(:)/, \`$1\${RESULT}$2\`)]
+            const { RESULT } = process.env
+            const releases = JSON.parse(process.env.RELEASES)
+            const { runId, repo: { owner, repo } } = context
+            const body = [
+              '## Release Workflow',
+              ...releases.map(r => \`- /\`\${r.pkgName}@\${r.version}/\` \${r.url}\`),
+              \`- Workflow run: :\${RESULT}: https://github.com/\${owner}/\${repo}/actions/runs/\${runId}\`,
+            ]
             if (RESULT !== 'white_check_mark') {
               body.push(':rotating_light::rotating_light::rotating_light:')
               body.push([
@@ -4474,13 +4385,12 @@ jobs:
               body.push(':rotating_light::rotating_light::rotating_light:')
             }
             return body.join('/n/n').trim()
-      - name: Update Release PR Comment
+      - name: Create Release PR Comment
         if: steps.comment-text.outputs.result
         uses: peter-evans/create-or-update-comment@v3
         with:
-          comment-id: \${{ steps.found-comment.outputs.comment-id }}
+          issue-number: \${{ fromJSON(needs.release.outputs.releases)[0].prNumber }}
           body: \${{ steps.comment-text.outputs.result }}
-          edit-mode: 'replace'
 
 .release-please-manifest.json
 ========================================

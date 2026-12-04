@@ -27,6 +27,8 @@ jobs:
       contents: write
       pull-requests: write
       actions: read
+      issues: read
+      checks: write
     {{> jobYml jobName="Verify public packages" }}
       - name: Validate staging workflow run
         uses: actions/github-script@v7
@@ -69,6 +71,14 @@ jobs:
         env:
           GITHUB_TOKEN: $\{{ secrets.GITHUB_TOKEN }}
         run: {{ rootNpxPath }} --offline template-oss-release-please --branch="$\{{ github.ref_name }}" --backport="{{ backport }}" --defaultTag="{{ defaultPublishTag }}" --publishMode=stage --releaseFile="$RUNNER_TEMP/stage-release/record.json"
+      - name: Refresh release readiness after finalization
+        uses: actions/github-script@v7
+        env:
+          RELEASE_BRANCH: $\{{ github.ref_name }}
+        with:
+          script: |
+            const readiness = require('./.github/scripts/release-readiness.{{ cjsExt }}')
+            await readiness.refresh(github, context.repo, process.env.RELEASE_BRANCH)
     outputs:
       npm-version: $\{{ steps.verify.outputs.npm-version }}
       sha: $\{{ steps.verify.outputs.sha }}
@@ -91,30 +101,11 @@ jobs:
           PR_NUMBER: $\{{ needs.verify.outputs.pr-number }}
           INTEGRATION: $\{{ needs.integration.result }}
           SHA: $\{{ needs.verify.outputs.sha }}
-          STAGING_RUN_ID: $\{{ inputs.run-id }}
-          STAGING_ATTEMPT: $\{{ inputs.attempt }}
         with:
           script: |
             const { owner, repo } = context.repo
             const issue_number = Number(process.env.PR_NUMBER)
             const verificationUrl = `https://github.com/${owner}/${repo}/actions/runs/${context.runId}`
-            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number })
-            const artifact = `stage-release-${process.env.STAGING_RUN_ID}-${process.env.STAGING_ATTEMPT}`
-            const comment = comments.find(c =>
-              c.user?.login === 'github-actions[bot]' &&
-              c.body?.startsWith('## Release Workflow') && c.body.includes(artifact))
-            if (comment) {
-              const summary = comment.body.split('#### 1. Review the stages')[0].trimEnd()
-              await github.rest.issues.updateComment({
-                owner, repo, comment_id: comment.id,
-                body: summary.replace(
-                  /^- Publication: .*$/m,
-                  `- Publication: public packages verified; integration ${process.env.INTEGRATION}`,
-                ).replace('### Staged packages', '### Published packages')
-                  .replace(/\| staged \|$/gm, '| published |') +
-                  `\n\nVerification run: ${verificationUrl}`,
-              })
-            }
             const body = [
               '## Published Release',
               'npm versions, tags, and tarball integrity verified. GitHub releases and tags created.',

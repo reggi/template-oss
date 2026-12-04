@@ -5,6 +5,23 @@ const yaml = require('yaml')
 const vm = require('node:vm')
 const { createRequire } = require('node:module')
 
+const assertAppendOnlyComments = (t, workflow) => {
+  const steps = Object.values(workflow.jobs).flatMap(job => job.steps || [])
+  for (const step of steps.filter(entry => entry.uses?.startsWith('peter-evans/create-or-update-comment@'))) {
+    t.type(step.with['issue-number'], 'string', `${step.name} creates a new PR comment`)
+    t.notOk(step.with['comment-id'] || step.with['edit-mode'], `${step.name} never edits an existing comment`)
+  }
+  t.notOk(
+    steps.some(step => step.uses?.startsWith('peter-evans/find-comment@')),
+    'release reporting does not look up comments to edit',
+  )
+  const manager = workflow.jobs.update.steps.find(step => step.id === 'create-comment')
+  t.match(manager?.with?.body, '## Release Manager')
+  t.match(manager?.with?.body, '${{ steps.comment-text.outputs.result }}')
+  const hook = workflow.jobs.update.steps.find(step => step.name === 'Run Post Pull Request Actions')
+  t.match(hook.run, '--commentId="${{ steps.create-comment.outputs.comment-id }}"')
+}
+
 t.test('no workspace flags in commands', async t => {
   const s = await setup(t, {
     package: {
@@ -93,6 +110,38 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
   t.match(release, '--defaultTag="latest" --publishMode=stage')
   const workflow = yaml.parse(release)
   const publishedWorkflow = yaml.parse(publication)
+  const readinessWorkflow = yaml.parse(await s.readFile('.github/workflows/release-readiness.yml'))
+  t.match(readinessWorkflow.on.pull_request_target.types, [
+    'opened',
+    'reopened',
+    'edited',
+    'synchronize',
+    'ready_for_review',
+    'labeled',
+    'unlabeled',
+  ])
+  const readinessSteps = readinessWorkflow.jobs.readiness.steps
+  t.match(readinessSteps[0].with, {
+    ref: '${{ github.event.pull_request.base.sha }}',
+    'persist-credentials': false,
+  })
+  t.match(readinessSteps[1].with.script, "require('./.github/scripts/release-readiness.js')")
+  t.match(
+    workflow.jobs.update.steps.find(step => step.name === 'Check release readiness').with.script,
+    'readiness.update(',
+  )
+  t.ok(
+    workflow.jobs.update.steps.findIndex(step => step.name === 'Check release readiness') >
+      workflow.jobs.update.steps.findIndex(step => step.name === 'Commit'),
+    'checks the final PR head after the release commit is updated',
+  )
+  const verifySteps = publishedWorkflow.jobs.verify.steps
+  t.ok(
+    verifySteps.findIndex(step => step.name === 'Refresh release readiness after finalization') >
+      verifySteps.findIndex(step => step.name === 'Create GitHub releases and tags after npm publication'),
+    'unblocks the next release only after GitHub finalization',
+  )
+  assertAppendOnlyComments(t, workflow)
   const postRelease = workflow.jobs['post-release-integration']
   t.match(
     postRelease.steps.find(step => step.name === 'Mark release PR staged').if,
@@ -103,6 +152,8 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
   }
   const stateScript = await s.readFile('.github/scripts/release-state.js')
   const stageScript = await s.readFile('.github/scripts/stage-release.js')
+  const readinessScript = await s.readFile('.github/scripts/release-readiness.js')
+  t.doesNotThrow(() => new vm.Script(readinessScript))
   t.doesNotThrow(() => new vm.Script(stateScript))
   t.doesNotThrow(() => new vm.Script(stageScript))
   for (const job of Object.values(publishedWorkflow.jobs)) {
@@ -111,17 +162,24 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
     }
   }
   const commentScript = postRelease.steps.find(step => step.name === 'Create Release PR Comment Text').with.script
-  for (const state of ['staged', 'none']) {
+  for (const [state, result] of [
+    ['staged', 'white_check_mark'],
+    ['none', 'white_check_mark'],
+    ['none', 'x'],
+  ]) {
     const body = await vm.runInNewContext(`(async () => { ${commentScript}\n})()`, {
       process: {
         env: {
-          RESULT: 'white_check_mark',
-          BODY: '## Release Workflow\n- Publication: staging in progress',
+          RESULT: result,
           STAGING_STATE: state,
           STAGING_SUMMARY: 'The package table',
         },
       },
+      context: { repo: { owner: 'test', repo: 'repo' }, runId: 123 },
     })
+    t.match(body, '## Release Workflow')
+    t.match(body, `Workflow run: :${result}:`)
+    t.match(body, 'https://github.com/test/repo/actions/runs/123')
     t.match(
       body,
       state === 'staged'
@@ -129,43 +187,53 @@ t.test('staging uses OIDC without a publishing token and records the approval ha
         : 'Publication: staging incomplete; reconcile before approval or retry',
     )
     t.match(body, 'The package table')
+    if (result === 'x') {
+      t.match(body, 'The post-release workflow failed for this release.')
+    }
   }
   const resultScript = publishedWorkflow.jobs.result.steps[0].with.script
-  let publishedComment
+  const originalBody = [
+    '## Release Workflow',
+    '- Publication: staged; awaiting maintainer approval',
+    'stage-release-123-1',
+    '### Staged packages',
+    '| pkg | 1.0.0 | latest | stage-id | staged |',
+    '#### 1. Review the stages',
+    'npm stage approve stage-id',
+  ].join('\n')
+  const comments = [{ id: 1, user: { login: 'github-actions[bot]' }, body: originalBody }]
+  const created = []
   const github = {
-    paginate: async () => [
-      {
-        id: 1,
-        user: { login: 'github-actions[bot]' },
-        body: [
-          '## Release Workflow',
-          '- Publication: staged; awaiting maintainer approval',
-          'stage-release-123-1',
-          '### Staged packages',
-          '| pkg | 1.0.0 | latest | stage-id | staged |',
-          '#### 1. Review the stages',
-          'npm stage approve stage-id',
-        ].join('\n'),
-      },
-    ],
+    paginate: async () => comments,
     rest: {
       issues: {
         listComments: () => {},
-        updateComment: async ({ body }) => {
-          publishedComment = body
+        updateComment: async () => {
+          throw new Error('Release PR comments must never be edited')
         },
-        createComment: async () => {},
+        createComment: async comment => {
+          created.push(comment)
+        },
       },
     },
   }
   await vm.runInNewContext(`(async () => { ${resultScript}\n})()`, {
     github,
     context: { repo: { owner: 'test', repo: 'repo' }, runId: 456 },
-    process: { env: { PR_NUMBER: '6', STAGING_RUN_ID: '123', STAGING_ATTEMPT: '1' } },
+    process: { env: { PR_NUMBER: '6', SHA: 'source-sha', INTEGRATION: 'success' } },
   })
-  t.match(publishedComment, '### Published packages')
-  t.match(publishedComment, '| published |')
-  t.notMatch(publishedComment, 'npm stage approve')
+  t.equal(created.length, 1)
+  t.match(created[0], {
+    owner: 'test',
+    repo: 'repo',
+    issue_number: 6,
+    body: /## Published Release/,
+  })
+  t.match(created[0].body, 'Source: `source-sha`')
+  t.match(created[0].body, 'Integration: success')
+  t.match(created[0].body, 'https://github.com/test/repo/actions/runs/456')
+  t.notMatch(created[0].body, 'npm stage approve')
+  t.equal(comments[0].body, originalBody)
   t.notMatch(publication, 'id-token: write')
   t.ok(await s.exists('.github/scripts/stage-release.js'))
 })
@@ -174,11 +242,36 @@ t.test('direct publishing retains its token workflow and does not add staging fi
   const s = await setup(t, { package: { templateOSS: { publish: true } } })
   await s.apply()
   const integration = await s.readFile('.github/workflows/release-integration.yml')
+  const workflow = yaml.parse(await s.readFile('.github/workflows/release.yml'))
+  assertAppendOnlyComments(t, workflow)
+  const commentScript = workflow.jobs['post-release-integration'].steps.find(
+    step => step.name === 'Create Release PR Comment Text',
+  ).with.script
+  for (const result of ['white_check_mark', 'x']) {
+    const body = await vm.runInNewContext(`(async () => { ${commentScript}\n})()`, {
+      context: { repo: { owner: 'test', repo: 'repo' }, runId: 123 },
+      process: {
+        env: {
+          RESULT: result,
+          RELEASES: JSON.stringify([
+            { pkgName: 'pkg', version: '1.0.0', url: 'https://github.com/test/repo/releases/tag/v1.0.0' },
+          ]),
+        },
+      },
+    })
+    t.match(body, '`pkg@1.0.0` https://github.com/test/repo/releases/tag/v1.0.0')
+    t.match(body, `Workflow run: :${result}: https://github.com/test/repo/actions/runs/123`)
+    if (result === 'x') {
+      t.match(body, 'The post-release workflow failed for this release.')
+    }
+  }
   t.match(integration, 'PUBLISH_TOKEN')
   t.match(integration, 'npm publish --provenance')
   t.notOk(await s.exists('.github/workflows/release-published.yml'))
   t.notOk(await s.exists('.github/scripts/stage-release.js'))
   t.notOk(await s.exists('.github/scripts/release-state.js'))
+  t.notOk(await s.exists('.github/scripts/release-readiness.js'))
+  t.notOk(await s.exists('.github/workflows/release-readiness.yml'))
 })
 
 t.test('an ESM repository can run the generated staged-label step', async t => {
